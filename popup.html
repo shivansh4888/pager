@@ -1,0 +1,23 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  body { font: 13px sans-serif; width: 260px; padding: 8px; }
+  label { display: block; margin: 6px 0 2px; }
+  input[type=text], input[type=number] { width: 100%; box-sizing: border-box; }
+  button { margin-top: 8px; width: 48%; }
+  #status { margin-top: 8px; color: #555; }
+</style></head>
+<body>
+  <label>Next button (CSS selector or text:Next)</label>
+  <input id="sel" type="text" value="text:Next">
+  <label>Delay after click (ms)</label>
+  <input id="delay" type="number" value="1500">
+  <label>Max pages</label>
+  <input id="max" type="number" value="1000">
+  <label>File name</label>
+  <input id="name" type="text" value="capture">
+  <label><input id="full" type="checkbox"> Full page (not just visible area)</label>
+  <button id="start">Start</button><button id="stop">Stop &amp; save</button>
+  <div id="status"></div>
+  <script src="popup.js"></script>
+</body></html>
