@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
-const P = "v3_"; // settings key prefix (new defaults for this version)
-const FIELDS = ["sel", "mode", "delay", "max", "name", "listUrl", "testSel", "openSteps", "startIdx", "maxTests"];
+const P = "v3_";
+const FIELDS = ["sel", "sections", "mode", "delay", "max", "name", "listUrl", "testSel", "openSteps", "startIdx", "maxTests"];
 const CHECKS = ["autoClose", "closeTabs"];
 
 FIELDS.forEach(k => { const v = localStorage.getItem(P + k); if (v !== null) $(k).value = v; });
@@ -18,6 +18,7 @@ $("start").onclick = async () => {
   CHECKS.forEach(k => localStorage.setItem(P + k, $(k).checked ? "1" : "0"));
   show(await browser.runtime.sendMessage({ cmd: "start", opts: {
     selector: $("sel").value.trim(),
+    sections: $("sections").value,
     mode: $("mode").value,
     delay: +$("delay").value,
     max: +$("max").value,

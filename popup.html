@@ -1,7 +1,7 @@
 <!doctype html>
 <html><head><meta charset="utf-8">
 <style>
-  body { font: 12px sans-serif; width: 310px; padding: 8px; margin: 0; }
+  body { font: 12px sans-serif; width: 320px; padding: 8px; margin: 0; }
   label { display: block; margin: 6px 0 2px; font-weight: 600; }
   label.cb { font-weight: normal; }
   input[type=text], input[type=number], select, textarea { width: 100%; box-sizing: border-box; font: 12px monospace; }
@@ -16,6 +16,11 @@
   <label>Next button</label>
   <input id="sel" type="text" value="text:Next">
 
+  <label>Sections <small>one per line, in order (empty = no sections)</small></label>
+  <textarea id="sections">contains:VARC||contains:Verbal
+contains:DILR||contains:LRDI||contains:Logical
+contains:QA||contains:Quant</textarea>
+
   <label>Capture mode</label>
   <select id="mode">
     <option value="expand">Expand scroll panels (long passages)</option>
@@ -25,14 +30,14 @@
 
   <div class="row">
     <div><label>Delay (ms)</label><input id="delay" type="number" value="1500"></div>
-    <div><label>Max pages/test</label><input id="max" type="number" value="3"></div>
+    <div><label>Max pages/section</label><input id="max" type="number" value="3"></div>
   </div>
 
   <label>File name <small>{n} = test no., {title}</small></label>
   <input id="name" type="text" value="{title}">
 
   <label class="cb"><input id="autoClose" type="checkbox" checked> Auto-close popups before each screenshot</label>
-  <label class="cb"><input id="closeTabs" type="checkbox"> Close new tabs/windows the site opens</label>
+  <label class="cb"><input id="closeTabs" type="checkbox"> Close new tabs/windows the site opens (ads)</label>
 
   <fieldset>
     <legend>Batch: many tests <small>(leave URL empty = current test only)</small></legend>

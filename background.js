@@ -5,6 +5,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MAX_PX = 16000; // tallest image allowed; taller pages are scaled down
 const safe = s => s.replace(/[\\/:*?"<>|\r\n\t]+/g, "_").replace(/[_\s]+$/, "").slice(0, 120) || "capture";
 const log = (...a) => console.log("[PageSnapper]", ...a);
+const alts = sel => sel.split("||").map(s => s.trim()).filter(Boolean); // "a||b" = try a, then b
 
 // ---------- code injected into the page ----------
 const FIND = `
@@ -24,6 +25,7 @@ function __psFind(s) {
       const set = new Set(all);
       els = all.filter(e => ![...e.children].some(c => set.has(c)));
     }
+    if (!exact) els.sort((a, b) => txt(a).length - txt(b).length); // prefer the smallest match (the tab itself)
   } else {
     els = [...document.querySelectorAll(s)];
   }
@@ -127,7 +129,6 @@ const EXPAND = `(() => {
   return chain.size;
 })();`;
 
-// In the top page: grow iframes to fit their (expanded) content, and unclip their parents
 const FIT_IFRAMES = `(() => {
   const saved = window.__psSaved = window.__psSaved || [];
   const set = (el, props) => { saved.push([el, el.getAttribute('style')]);
@@ -147,7 +148,7 @@ const FIT_IFRAMES = `(() => {
         set(p, props);
       }
       n++;
-    } catch (e) {} // cross-origin frame: can't measure
+    } catch (e) {}
   }
   window.scrollTo(0, 0);
   return n;
@@ -167,7 +168,7 @@ async function frameIds(tabId, topFirst) {
 }
 
 async function execIn(tabId, frameId, code) {
-  const tries = frameId === 0 ? 5 : 1; // retry top page (may be navigating); skip broken subframes fast
+  const tries = frameId === 0 ? 5 : 1;
   for (let i = 0; i < tries; i++) {
     try { const [r] = await browser.tabs.executeScript(tabId, { code, frameId }); return r; }
     catch (e) {
@@ -179,14 +180,19 @@ async function execIn(tabId, frameId, code) {
 const exec = (tabId, code) => execIn(tabId, 0, code);
 
 async function clickAny(tabId, sel) {
-  for (const f of await frameIds(tabId, true)) {
-    if (await execIn(tabId, f, clickCode(sel))) { log("clicked", sel, "frame", f); return true; }
+  const frames = await frameIds(tabId, true);
+  for (const a of alts(sel)) {
+    for (const f of frames) {
+      if (await execIn(tabId, f, clickCode(a))) { log("clicked", a, "frame", f); return true; }
+    }
   }
   return false;
 }
 async function countAny(tabId, sel) {
+  const frames = await frameIds(tabId, true);
   let n = 0;
-  for (const f of await frameIds(tabId, true)) n += (await execIn(tabId, f, `${FIND}; __psFind(${JSON.stringify(sel)}).length`)) || 0;
+  for (const a of alts(sel))
+    for (const f of frames) n += (await execIn(tabId, f, `${FIND}; __psFind(${JSON.stringify(a)}).length`)) || 0;
   return n;
 }
 async function dismissAny(tabId, strict, esc = false) {
@@ -253,7 +259,7 @@ async function captureOne(tabId, opts) {
 
   let frames = null;
   if (opts.mode === "expand") {
-    frames = await frameIds(tabId, false); // inner frames first, top page last
+    frames = await frameIds(tabId, false);
     for (const f of frames) await execIn(tabId, f, EXPAND);
     await exec(tabId, FIT_IFRAMES);
     await sleep(400);
@@ -279,26 +285,41 @@ async function captureOne(tabId, opts) {
   return url;
 }
 
+// Captures one mock: each section in turn (click its tab, then Next until the end), all into one PDF.
 async function captureTest(tabId, opts, name) {
   const pages = [];
-  let prev = null, reason = "max pages reached";
-  for (let i = 0; i < opts.max && !stopFlag; i++) {
-    await waitForLoad(tabId);
-    const dataUrl = await captureOne(tabId, opts);
-    if (dataUrl === prev) { reason = "page didn't change after clicking Next"; break; }
-    prev = dataUrl;
+  const parts = [];
+  const secs = (opts.sections || "").split("\n").map(s => s.trim()).filter(Boolean);
 
-    const blob = await (await fetch(dataUrl)).blob();
-    const bmp = await createImageBitmap(blob);
-    pages.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: bmp.width, h: bmp.height });
-    bmp.close();
-    state.msg = `${name}: page ${pages.length}`;
+  for (const sec of (secs.length ? secs : [null])) {
+    if (stopFlag) break;
+    const label = sec ? alts(sec.replace(/^\?/, ""))[0].replace(/^(text|contains):/, "") : "";
+    if (sec) {
+      state.msg = `${name}: opening section ${label}…`;
+      if (!(await runStep(tabId, sec, opts))) { parts.push(`${label}: tab not found`); continue; }
+    }
 
-    if (!(await clickAny(tabId, opts.selector))) { reason = `Next button not found (${opts.selector})`; break; }
-    await sleep(opts.delay);
+    let prev = null, count = 0, reason = "max pages reached";
+    for (let i = 0; i < opts.max && !stopFlag; i++) {
+      await waitForLoad(tabId);
+      const dataUrl = await captureOne(tabId, opts);
+      if (dataUrl === prev) { reason = "end"; break; }
+      prev = dataUrl;
+
+      const blob = await (await fetch(dataUrl)).blob();
+      const bmp = await createImageBitmap(blob);
+      pages.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: bmp.width, h: bmp.height });
+      bmp.close();
+      count++;
+      state.msg = `${name}${label ? " · " + label : ""}: page ${count} (total ${pages.length})`;
+
+      if (!(await clickAny(tabId, opts.selector))) { reason = "end (no Next)"; break; }
+      await sleep(opts.delay);
+    }
+    if (stopFlag) reason = "stopped by you";
+    parts.push(`${label || "pages"}: ${count} (${reason})`);
+    log(name, label, count, reason);
   }
-  if (stopFlag) reason = "stopped by you";
-  log(name, pages.length, "pages –", reason);
 
   if (pages.length) {
     state.msg = `${name}: building PDF (${pages.length} pages)…`;
@@ -306,7 +327,7 @@ async function captureTest(tabId, opts, name) {
     await browser.downloads.download({ url, filename: `page-snapper/${safe(name)}.pdf`, saveAs: false, conflictAction: "uniquify" });
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
-  return { n: pages.length, reason };
+  return { n: pages.length, reason: parts.join(", ") };
 }
 
 // ---------- main ----------
@@ -322,7 +343,7 @@ async function run(tab, opts) {
   try {
     if (!opts.listUrl) {
       const r = await captureTest(tabId, opts, makeName(1, tab.title));
-      state.msg = `Done: ${r.n} pages saved to Downloads/page-snapper/\nStopped because: ${r.reason}`;
+      state.msg = `Done: ${r.n} pages saved to Downloads/page-snapper/\n${r.reason}`;
     } else {
       let done = 0;
       const report = [];
@@ -367,7 +388,7 @@ async function run(tab, opts) {
         if (ok && !stopFlag) {
           const name = makeName(n, info.title);
           const r = await captureTest(cur, opts, name);
-          report.push(`#${n} ${name}: ${r.n} pages (${r.reason})`);
+          report.push(`#${n} ${name}: ${r.n} pages — ${r.reason}`);
           done++;
         }
         for (const t of extraTabs) await browser.tabs.remove(t).catch(() => {});
@@ -382,7 +403,6 @@ async function run(tab, opts) {
   state.running = false;
 }
 
-// New tabs/windows the site opens during a run: close them (ads) or follow them (e.g. Solutions)
 browser.tabs.onCreated.addListener(t => {
   if (!state.running || !runOpts || t.openerTabId !== runTabId) return;
   if (runOpts.closeTabs) { log("closing new tab", t.id); browser.tabs.remove(t.id).catch(() => {}); }
