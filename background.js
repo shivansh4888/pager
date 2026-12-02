@@ -1,84 +1,395 @@
-let state = { running: false, count: 0, msg: "Idle" };
+let state = { running: false, msg: "Idle" };
 let stopFlag = false;
+let runTabId = null, runOpts = null, newTabId = null;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const MAX_PX = 16000; // tallest image allowed; taller pages are scaled down
+const safe = s => s.replace(/[\\/:*?"<>|\r\n\t]+/g, "_").replace(/[_\s]+$/, "").slice(0, 120) || "capture";
+const log = (...a) => console.log("[PageSnapper]", ...a);
 
-// Click the Next button. Supports a CSS selector, or "text:Next" to match by visible text.
-const clickCode = sel => `(() => {
-  const s = ${JSON.stringify(sel)};
-  let el;
-  if (s.startsWith("text:")) {
-    const t = s.slice(5).trim().toLowerCase();
-    el = [...document.querySelectorAll('a,button,[role=button],input[type=button],input[type=submit]')]
-      .find(e => (e.innerText || e.value || '').trim().toLowerCase() === t);
+// ---------- code injected into the page ----------
+const FIND = `
+function __psFind(s) {
+  s = s.trim();
+  const ok = e => e.getClientRects().length > 0 && !e.disabled && e.getAttribute('aria-disabled') !== 'true';
+  let els;
+  if (s.startsWith("text:") || s.startsWith("contains:")) {
+    const exact = s.startsWith("text:");
+    const t = s.slice(exact ? 5 : 9).trim().toLowerCase();
+    const match = x => exact ? x === t : x.includes(t);
+    const txt = e => (e.innerText || e.value || '').trim().toLowerCase();
+    els = [...document.querySelectorAll('a,button,[role=button],[role=link],[role=tab],input[type=button],input[type=submit],[onclick]')]
+      .filter(e => match(txt(e)));
+    if (!els.filter(ok).length) {
+      const all = [...document.querySelectorAll('body *')].filter(e => match(txt(e)));
+      const set = new Set(all);
+      els = all.filter(e => ![...e.children].some(c => set.has(c)));
+    }
   } else {
-    el = document.querySelector(s);
+    els = [...document.querySelectorAll(s)];
   }
-  if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
-  el.click();
+  return els.filter(ok);
+}`;
+
+const clickCode = sel => `${FIND}
+(() => {
+  const el = __psFind(${JSON.stringify(sel)})[0];
+  if (!el) return false;
+  if (el.removeAttribute) el.removeAttribute('target');
+  el.scrollIntoView({block: 'center'}); el.click();
   return true;
 })();`;
+
+const pickCode = (sel, idx) => `${FIND}
+(() => {
+  const els = __psFind(${JSON.stringify(sel)});
+  if (els.length <= ${idx}) return { clicked: false, count: els.length };
+  const el = els[${idx}];
+  let title = '';
+  const tr = el.closest('tr');
+  if (tr) {
+    const cell = [...tr.cells].find(td => /[a-z]/i.test(td.innerText) && !td.contains(el));
+    if (cell) title = cell.innerText.trim();
+  }
+  if (!title) {
+    const box = el.closest('li,article,[class*=card],[class*=Card],[class*=item],[class*=row]') || el;
+    title = (box.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean)[0] || '';
+  }
+  el.removeAttribute('target'); el.scrollIntoView({block: 'center'}); el.click();
+  return { clicked: true, count: els.length, title: title.slice(0, 80) };
+})();`;
+
+// strict = only real modal dialogs, never anything containing Next/Previous (used before each screenshot)
+// loose  = also big fixed overlays, and hides popups with no close button (used by the "close" step)
+const dismissCode = (strict, useEscape) => `(() => {
+  const STRICT = ${!!strict};
+  const vis = e => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0'; };
+  const cls = e => (e.getAttribute('class') || '') + ' ' + (e.id || '');
+  const modalCls = /modal|popup|pop-up|lightbox|interstitial/i;
+  const hasNav = o => [...o.querySelectorAll('a,button,[role=button],input[type=button]')]
+    .some(b => /^(next|previous|prev)\\b/i.test((b.innerText || b.value || '').trim()));
+  const overlays = [...document.querySelectorAll('body *')].filter(e => {
+    if (!vis(e)) return false;
+    const cs = getComputedStyle(e), r = e.getBoundingClientRect();
+    const floating = cs.position === 'fixed' || cs.position === 'absolute';
+    if (e.matches('[role=dialog],[aria-modal=true],dialog[open]')) return true;
+    if (modalCls.test(cls(e)) && floating) return true;
+    if (STRICT) return false;
+    return /dialog/i.test(cls(e)) || (cs.position === 'fixed' && (+cs.zIndex || 0) >= 100 && r.width > innerWidth * 0.3 && r.height > innerHeight * 0.3);
+  }).filter(o => !hasNav(o));
+  const words = ['×','✕','✖','x','close','skip','skip ad','no thanks','not now','dismiss','got it','maybe later'];
+  const closeCls = /(^|[\\s_-])(close|btn-close|dismiss)([\\s_-]|$)/i;
+  let n = 0;
+  for (const o of overlays) {
+    if (!vis(o)) continue;
+    const btn = [...o.querySelectorAll('button,a,span,div,i,img,svg,[role=button]')].find(b => {
+      if (!vis(b)) return false;
+      const t = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim().toLowerCase();
+      return words.includes(t) || closeCls.test(cls(b)) || /close/i.test(b.getAttribute('aria-label') || '');
+    });
+    if (btn) { btn.click(); n++; }
+  }
+  if (!n && !STRICT) {
+    for (const o of overlays) {
+      const pos = getComputedStyle(o).position;
+      if ((pos === 'fixed' || pos === 'absolute') && modalCls.test(cls(o)) && vis(o)) {
+        o.style.setProperty('display', 'none', 'important'); n++;
+      }
+    }
+    if (n) {
+      document.querySelectorAll('.modal-backdrop,[class*=backdrop]').forEach(b => b.style.setProperty('display', 'none', 'important'));
+      document.body.style.overflow = ''; document.body.classList.remove('modal-open');
+    }
+  }
+  if (!n && ${!!useEscape}) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+  return n;
+})();`;
+
+const EXPAND = `(() => {
+  const saved = window.__psSaved = window.__psSaved || [];
+  const set = (el, props) => { saved.push([el, el.getAttribute('style')]);
+    for (const k in props) el.style.setProperty(k, props[k], 'important'); };
+  const isScroller = el => { const cs = getComputedStyle(el);
+    return /(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 5; };
+  const chain = new Set();
+  for (const el of document.querySelectorAll('body *')) {
+    if (!isScroller(el)) continue;
+    for (let n = el; n && n !== document.body && !chain.has(n); n = n.parentElement) chain.add(n);
+  }
+  for (const n of chain) {
+    const pos = getComputedStyle(n).position;
+    const p = { height: 'auto', 'max-height': 'none', overflow: 'visible' };
+    if (pos === 'fixed' || pos === 'absolute') Object.assign(p, { position: 'relative', top: 'auto', bottom: 'auto' });
+    set(n, p);
+  }
+  for (const n of [document.documentElement, document.body]) set(n, { height: 'auto', overflow: 'visible' });
+  window.scrollTo(0, 0);
+  return chain.size;
+})();`;
+
+// In the top page: grow iframes to fit their (expanded) content, and unclip their parents
+const FIT_IFRAMES = `(() => {
+  const saved = window.__psSaved = window.__psSaved || [];
+  const set = (el, props) => { saved.push([el, el.getAttribute('style')]);
+    for (const k in props) el.style.setProperty(k, props[k], 'important'); };
+  let n = 0;
+  for (const f of document.querySelectorAll('iframe')) {
+    try {
+      const d = f.contentDocument;
+      if (!d || !d.documentElement) continue;
+      const h = Math.max(d.documentElement.scrollHeight, d.body ? d.body.scrollHeight : 0);
+      if (h <= f.clientHeight + 5) continue;
+      set(f, { height: h + 'px', 'max-height': 'none' });
+      for (let p = f.parentElement; p && p !== document.body; p = p.parentElement) {
+        const pos = getComputedStyle(p).position;
+        const props = { height: 'auto', 'max-height': 'none', overflow: 'visible' };
+        if (pos === 'fixed' || pos === 'absolute') Object.assign(props, { position: 'relative', top: 'auto', bottom: 'auto' });
+        set(p, props);
+      }
+      n++;
+    } catch (e) {} // cross-origin frame: can't measure
+  }
+  window.scrollTo(0, 0);
+  return n;
+})();`;
+
+const RESTORE = `(() => {
+  (window.__psSaved || []).reverse().forEach(([el, s]) => s === null ? el.removeAttribute('style') : el.setAttribute('style', s));
+  window.__psSaved = [];
+})();`;
+
+// ---------- frame-aware helpers ----------
+async function frameIds(tabId, topFirst) {
+  let ids = [0];
+  try { ids = (await browser.webNavigation.getAllFrames({ tabId })).map(f => f.frameId); } catch (e) {}
+  ids = ids.filter(id => id !== 0);
+  return topFirst ? [0, ...ids] : [...ids, 0];
+}
+
+async function execIn(tabId, frameId, code) {
+  const tries = frameId === 0 ? 5 : 1; // retry top page (may be navigating); skip broken subframes fast
+  for (let i = 0; i < tries; i++) {
+    try { const [r] = await browser.tabs.executeScript(tabId, { code, frameId }); return r; }
+    catch (e) {
+      if (i === tries - 1) { if (frameId === 0) throw e; return undefined; }
+      await sleep(700);
+    }
+  }
+}
+const exec = (tabId, code) => execIn(tabId, 0, code);
+
+async function clickAny(tabId, sel) {
+  for (const f of await frameIds(tabId, true)) {
+    if (await execIn(tabId, f, clickCode(sel))) { log("clicked", sel, "frame", f); return true; }
+  }
+  return false;
+}
+async function countAny(tabId, sel) {
+  let n = 0;
+  for (const f of await frameIds(tabId, true)) n += (await execIn(tabId, f, `${FIND}; __psFind(${JSON.stringify(sel)}).length`)) || 0;
+  return n;
+}
+async function dismissAny(tabId, strict, esc = false) {
+  let n = 0;
+  for (const f of await frameIds(tabId, true)) n += (await execIn(tabId, f, dismissCode(strict, esc))) || 0;
+  if (n) log("closed popups:", n, strict ? "(strict)" : "(loose)");
+  return n;
+}
 
 async function waitForLoad(tabId, timeout = 30000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeout) {
-    if ((await browser.tabs.get(tabId)).status === "complete") return;
+    try { if ((await browser.tabs.get(tabId)).status === "complete") return; } catch (e) { return; }
     await sleep(200);
   }
 }
 
-async function run(tabId, opts) {
-  state = { running: true, count: 0, msg: "Starting…" };
-  stopFlag = false;
+// Step types: close / close:8000, wait:2000, waitfor:<sel>, or a click (<sel>). Prefix "?" = optional.
+async function runStep(tabId, step, opts) {
+  step = step.trim();
+  if (!step) return true;
+  let optional = false;
+  if (step.startsWith("?")) { optional = true; step = step.slice(1).trim(); }
+  log("step:", step);
+
+  if (step === "close" || step.startsWith("close:")) {
+    const ms = step.includes(":") ? +step.split(":")[1] : 5000;
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms && !stopFlag) {
+      if (await dismissAny(tabId, false)) {
+        await sleep(800);
+        await dismissAny(tabId, false);
+        return true;
+      }
+      await sleep(500);
+    }
+    await dismissAny(tabId, false, true);
+    return true;
+  }
+
+  if (step.startsWith("wait:")) { await sleep(+step.slice(5)); return true; }
+
+  if (step.startsWith("waitfor:")) {
+    const sel = step.slice(8), t0 = Date.now();
+    while (Date.now() - t0 < 30000 && !stopFlag) {
+      if (await countAny(tabId, sel)) return true;
+      await sleep(400);
+    }
+    return optional;
+  }
+
+  const t0 = Date.now();
+  let ok = false;
+  while (!ok && Date.now() - t0 < 10000 && !stopFlag) {
+    ok = await clickAny(tabId, step);
+    if (!ok) await sleep(500);
+  }
+  if (ok) { await sleep(opts.delay); await waitForLoad(tabId); }
+  return ok || optional;
+}
+
+async function captureOne(tabId, opts) {
+  if (opts.autoClose && (await dismissAny(tabId, true))) await sleep(600);
+
+  let frames = null;
+  if (opts.mode === "expand") {
+    frames = await frameIds(tabId, false); // inner frames first, top page last
+    for (const f of frames) await execIn(tabId, f, EXPAND);
+    await exec(tabId, FIT_IFRAMES);
+    await sleep(400);
+  }
+  const d = await exec(tabId, `window.scrollTo(0,0); ({
+    w: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+    h: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight),
+    dpr: window.devicePixelRatio })`);
+  await sleep(150);
+
+  let url = null;
+  if (opts.mode !== "visible") {
+    const scale = Math.min(d.dpr, MAX_PX / d.h, MAX_PX / d.w);
+    try {
+      url = await browser.tabs.captureTab(tabId, {
+        format: "jpeg", quality: opts.quality, scale,
+        rect: { x: 0, y: 0, width: d.w, height: d.h }
+      });
+    } catch (e) { log("full capture failed, using visible area", e); }
+  }
+  if (!url) url = await browser.tabs.captureTab(tabId, { format: "jpeg", quality: opts.quality });
+  if (frames) for (const f of frames) await execIn(tabId, f, RESTORE);
+  return url;
+}
+
+async function captureTest(tabId, opts, name) {
   const pages = [];
-  let prev = null;
+  let prev = null, reason = "max pages reached";
+  for (let i = 0; i < opts.max && !stopFlag; i++) {
+    await waitForLoad(tabId);
+    const dataUrl = await captureOne(tabId, opts);
+    if (dataUrl === prev) { reason = "page didn't change after clicking Next"; break; }
+    prev = dataUrl;
+
+    const blob = await (await fetch(dataUrl)).blob();
+    const bmp = await createImageBitmap(blob);
+    pages.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: bmp.width, h: bmp.height });
+    bmp.close();
+    state.msg = `${name}: page ${pages.length}`;
+
+    if (!(await clickAny(tabId, opts.selector))) { reason = `Next button not found (${opts.selector})`; break; }
+    await sleep(opts.delay);
+  }
+  if (stopFlag) reason = "stopped by you";
+  log(name, pages.length, "pages –", reason);
+
+  if (pages.length) {
+    state.msg = `${name}: building PDF (${pages.length} pages)…`;
+    const url = URL.createObjectURL(buildPdf(pages));
+    await browser.downloads.download({ url, filename: `page-snapper/${safe(name)}.pdf`, saveAs: false, conflictAction: "uniquify" });
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  return { n: pages.length, reason };
+}
+
+// ---------- main ----------
+async function run(tab, opts) {
+  stopFlag = false;
+  newTabId = null;
+  state = { running: true, msg: "Starting…" };
+  runTabId = tab.id;
+  runOpts = opts;
+  const tabId = tab.id;
+  const makeName = (n, title) => opts.name.replace("{n}", String(n).padStart(2, "0")).replace("{title}", title || "");
 
   try {
-    for (let i = 0; i < opts.max && !stopFlag; i++) {
-      await waitForLoad(tabId);
-      const [dims] = await browser.tabs.executeScript(tabId, {
-        code: `window.scrollTo(0,0); ({w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight})`
-      });
-      await sleep(150);
+    if (!opts.listUrl) {
+      const r = await captureTest(tabId, opts, makeName(1, tab.title));
+      state.msg = `Done: ${r.n} pages saved to Downloads/page-snapper/\nStopped because: ${r.reason}`;
+    } else {
+      let done = 0;
+      const report = [];
+      for (let idx = opts.startIdx - 1; done < opts.maxTests && !stopFlag; idx++) {
+        const n = idx + 1;
+        let cur = tabId;
+        const extraTabs = [];
+        runTabId = tabId;
+        newTabId = null;
+        const follow = async () => {
+          if (!newTabId) return;
+          cur = newTabId; newTabId = null; runTabId = cur; extraTabs.push(cur);
+          log("following new tab", cur);
+          await sleep(1000);
+          await waitForLoad(cur);
+        };
 
-      let dataUrl = null;
-      if (opts.fullPage) {
-        try {
-          dataUrl = await browser.tabs.captureTab(tabId, {
-            format: "jpeg", quality: opts.quality,
-            rect: { x: 0, y: 0, width: dims.w, height: dims.h }
-          });
-        } catch (e) { dataUrl = null; } // fall back to visible area
+        state.msg = `Opening test #${n}…`;
+        await browser.tabs.update(tabId, { url: opts.listUrl });
+        await sleep(1000);
+        await waitForLoad(tabId);
+
+        let info, t0 = Date.now();
+        do {
+          await sleep(500);
+          info = await exec(tabId, pickCode(opts.testSel, idx));
+        } while (!info.clicked && Date.now() - t0 < 15000 && !stopFlag);
+        if (!info.clicked) { report.push(`No test #${n} on the list (found ${info.count}).`); break; }
+
+        state.msg = `Test #${n}: ${info.title} — opening…`;
+        await sleep(opts.delay);
+        await follow();
+        await waitForLoad(cur);
+
+        let ok = true;
+        for (const s of opts.openSteps.split("\n")) {
+          if (stopFlag) break;
+          const res = await runStep(cur, s, opts);
+          await follow();
+          if (!res) { ok = false; report.push(`#${n} ${info.title}: skipped, step failed: ${s.trim()}`); break; }
+        }
+        if (ok && !stopFlag) {
+          const name = makeName(n, info.title);
+          const r = await captureTest(cur, opts, name);
+          report.push(`#${n} ${name}: ${r.n} pages (${r.reason})`);
+          done++;
+        }
+        for (const t of extraTabs) await browser.tabs.remove(t).catch(() => {});
+        runTabId = tabId;
       }
-      if (!dataUrl) dataUrl = await browser.tabs.captureTab(tabId, { format: "jpeg", quality: opts.quality });
-
-      if (dataUrl === prev) { state.msg = "Page unchanged, stopping."; break; }
-      prev = dataUrl;
-
-      const blob = await (await fetch(dataUrl)).blob();
-      const bmp = await createImageBitmap(blob);
-      pages.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: bmp.width, h: bmp.height });
-      bmp.close();
-      state.count = pages.length;
-      state.msg = `Captured page ${pages.length}`;
-
-      const [clicked] = await browser.tabs.executeScript(tabId, { code: clickCode(opts.selector) });
-      if (!clicked) { state.msg = "No Next button, finished."; break; }
-      await sleep(opts.delay);
-    }
-
-    if (pages.length) {
-      state.msg = `Building PDF (${pages.length} pages)…`;
-      const url = URL.createObjectURL(buildPdf(pages));
-      await browser.downloads.download({ url, filename: `${opts.name || "capture"}.pdf`, saveAs: true });
-      state.msg = `Saved ${pages.length} pages.`;
+      state.msg = `Done: ${done} PDF(s) in Downloads/page-snapper/\n` + report.slice(-6).join("\n");
     }
   } catch (e) {
     state.msg = "Error: " + e.message;
+    log(e);
   }
   state.running = false;
 }
 
-// Minimal PDF writer: one JPEG per page, embedded as-is (no re-encoding).
+// New tabs/windows the site opens during a run: close them (ads) or follow them (e.g. Solutions)
+browser.tabs.onCreated.addListener(t => {
+  if (!state.running || !runOpts || t.openerTabId !== runTabId) return;
+  if (runOpts.closeTabs) { log("closing new tab", t.id); browser.tabs.remove(t.id).catch(() => {}); }
+  else { log("site opened new tab", t.id); newTabId = t.id; }
+});
+
+// ---------- minimal PDF writer (one JPEG per page) ----------
 function buildPdf(pages) {
   const enc = new TextEncoder();
   const parts = [], offsets = [];
@@ -91,7 +402,6 @@ function buildPdf(pages) {
   obj(1, () => push("<< /Type /Catalog /Pages 2 0 R >>"));
   const kids = pages.map((_, i) => `${3 + 3 * i} 0 R`).join(" ");
   obj(2, () => push(`<< /Type /Pages /Kids [${kids}] /Count ${n} >>`));
-
   pages.forEach((p, i) => {
     const po = 3 + 3 * i, io = po + 1, co = po + 2;
     obj(po, () => push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${p.w} ${p.h}] /Resources << /XObject << /Im0 ${io} 0 R >> >> /Contents ${co} 0 R >>`));
@@ -103,7 +413,6 @@ function buildPdf(pages) {
     const cs = `q ${p.w} 0 0 ${p.h} 0 0 cm /Im0 Do Q`;
     obj(co, () => push(`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`));
   });
-
   const total = 3 + 3 * n, xref = offset;
   let x = `xref\n0 ${total}\n0000000000 65535 f \n`;
   for (let k = 1; k < total; k++) x += String(offsets[k]).padStart(10, "0") + " 00000 n \n";
@@ -115,7 +424,7 @@ function buildPdf(pages) {
 browser.runtime.onMessage.addListener(async m => {
   if (m.cmd === "start" && !state.running) {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-    run(tab.id, m.opts);
+    run(tab, m.opts);
   }
   if (m.cmd === "stop") stopFlag = true;
   return state;

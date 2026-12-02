@@ -1,22 +1,59 @@
 <!doctype html>
 <html><head><meta charset="utf-8">
 <style>
-  body { font: 13px sans-serif; width: 260px; padding: 8px; }
-  label { display: block; margin: 6px 0 2px; }
-  input[type=text], input[type=number] { width: 100%; box-sizing: border-box; }
+  body { font: 12px sans-serif; width: 310px; padding: 8px; margin: 0; }
+  label { display: block; margin: 6px 0 2px; font-weight: 600; }
+  label.cb { font-weight: normal; }
+  input[type=text], input[type=number], select, textarea { width: 100%; box-sizing: border-box; font: 12px monospace; }
+  textarea { height: 64px; }
+  fieldset { margin-top: 8px; padding: 4px 8px 8px; }
+  .row { display: flex; gap: 6px; } .row > div { flex: 1; }
   button { margin-top: 8px; width: 48%; }
-  #status { margin-top: 8px; color: #555; }
+  small { color: #777; font-weight: normal; }
+  #status { margin-top: 8px; color: #333; white-space: pre-wrap; }
 </style></head>
 <body>
-  <label>Next button (CSS selector or text:Next)</label>
+  <label>Next button</label>
   <input id="sel" type="text" value="text:Next">
-  <label>Delay after click (ms)</label>
-  <input id="delay" type="number" value="1500">
-  <label>Max pages</label>
-  <input id="max" type="number" value="1000">
-  <label>File name</label>
-  <input id="name" type="text" value="capture">
-  <label><input id="full" type="checkbox"> Full page (not just visible area)</label>
+
+  <label>Capture mode</label>
+  <select id="mode">
+    <option value="expand">Expand scroll panels (long passages)</option>
+    <option value="full">Full page</option>
+    <option value="visible">Visible area only</option>
+  </select>
+
+  <div class="row">
+    <div><label>Delay (ms)</label><input id="delay" type="number" value="1500"></div>
+    <div><label>Max pages/test</label><input id="max" type="number" value="3"></div>
+  </div>
+
+  <label>File name <small>{n} = test no., {title}</small></label>
+  <input id="name" type="text" value="{title}">
+
+  <label class="cb"><input id="autoClose" type="checkbox" checked> Auto-close popups before each screenshot</label>
+  <label class="cb"><input id="closeTabs" type="checkbox"> Close new tabs/windows the site opens</label>
+
+  <fieldset>
+    <legend>Batch: many tests <small>(leave URL empty = current test only)</small></legend>
+    <label>Test list page URL</label>
+    <input id="listUrl" type="text" placeholder="https://…/my-tests">
+    <button id="useCur" style="width:100%;margin-top:4px">Use current tab's URL</button>
+
+    <label>Button that opens each test</label>
+    <input id="testSel" type="text" value="text:View Analysis">
+
+    <label>Steps after opening <small>one per line</small></label>
+    <textarea id="openSteps">close:8000
+text:Solutions
+waitfor:text:Next</textarea>
+
+    <div class="row">
+      <div><label>Start at test #</label><input id="startIdx" type="number" value="1"></div>
+      <div><label>Max tests</label><input id="maxTests" type="number" value="1"></div>
+    </div>
+  </fieldset>
+
   <button id="start">Start</button><button id="stop">Stop &amp; save</button>
   <div id="status"></div>
   <script src="popup.js"></script>

@@ -1,18 +1,35 @@
 const $ = id => document.getElementById(id);
-const KEYS = ["sel", "delay", "max", "name"];
+const P = "v3_"; // settings key prefix (new defaults for this version)
+const FIELDS = ["sel", "mode", "delay", "max", "name", "listUrl", "testSel", "openSteps", "startIdx", "maxTests"];
+const CHECKS = ["autoClose", "closeTabs"];
 
-// remember last-used settings
-KEYS.forEach(k => { const v = localStorage.getItem(k); if (v !== null) $(k).value = v; });
-$("full").checked = localStorage.getItem("full") === "1";
+FIELDS.forEach(k => { const v = localStorage.getItem(P + k); if (v !== null) $(k).value = v; });
+CHECKS.forEach(k => { const v = localStorage.getItem(P + k); if (v !== null) $(k).checked = v === "1"; });
 
-const show = s => $("status").textContent = (s.running ? "⏺ " : "") + s.msg + (s.count ? ` (${s.count})` : "");
+const show = s => $("status").textContent = (s.running ? "⏺ " : "") + s.msg;
+
+$("useCur").onclick = async () => {
+  const [t] = await browser.tabs.query({ active: true, currentWindow: true });
+  $("listUrl").value = t.url;
+};
 
 $("start").onclick = async () => {
-  KEYS.forEach(k => localStorage.setItem(k, $(k).value));
-  localStorage.setItem("full", $("full").checked ? "1" : "0");
+  FIELDS.forEach(k => localStorage.setItem(P + k, $(k).value));
+  CHECKS.forEach(k => localStorage.setItem(P + k, $(k).checked ? "1" : "0"));
   show(await browser.runtime.sendMessage({ cmd: "start", opts: {
-    selector: $("sel").value.trim(), delay: +$("delay").value, max: +$("max").value,
-    name: $("name").value.trim(), fullPage: $("full").checked, quality: 90
+    selector: $("sel").value.trim(),
+    mode: $("mode").value,
+    delay: +$("delay").value,
+    max: +$("max").value,
+    name: $("name").value.trim() || "capture",
+    autoClose: $("autoClose").checked,
+    closeTabs: $("closeTabs").checked,
+    listUrl: $("listUrl").value.trim(),
+    testSel: $("testSel").value.trim(),
+    openSteps: $("openSteps").value,
+    startIdx: Math.max(1, +$("startIdx").value),
+    maxTests: +$("maxTests").value,
+    quality: 90
   }}));
 };
 $("stop").onclick = async () => show(await browser.runtime.sendMessage({ cmd: "stop" }));
