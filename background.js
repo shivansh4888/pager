@@ -414,7 +414,8 @@ async function run(tab, opts) {
     } else {
       let done = 0;
       const report = [];
-      for (let idx = opts.startIdx - 1; done < opts.maxTests && !stopFlag; idx++) {
+      const limit = opts.maxTests > 0 ? opts.maxTests : Infinity; // 0 = every test on the list
+      for (let idx = opts.startIdx - 1; done < limit && !stopFlag; idx++) {
         const n = idx + 1;
         let cur = tabId;
         const extraTabs = [];
@@ -438,7 +439,7 @@ async function run(tab, opts) {
           await sleep(500);
           info = await exec(tabId, pickCode(opts.testSel, idx));
         } while (!info.clicked && Date.now() - t0 < 15000 && !stopFlag);
-        if (!info.clicked) { report.push(`No test #${n} on the list (found ${info.count}).`); break; }
+        if (!info.clicked) { report.push(`No more tests after #${idx} (found ${info.count}).`); break; }
 
         state.msg = `Test #${n}: ${info.title} — opening…`;
         await sleep(opts.delay);

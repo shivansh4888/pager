@@ -1,10 +1,14 @@
 const $ = id => document.getElementById(id);
 const P = "v3_";
 const FIELDS = ["sel", "sections", "mode", "delay", "max", "name", "listUrl", "testSel", "openSteps", "startIdx", "maxTests"];
-const CHECKS = ["autoClose", "closeTabs"];
+const CHECKS = ["autoClose", "closeTabs", "allTests"];
 
 FIELDS.forEach(k => { const v = localStorage.getItem(P + k); if (v !== null) $(k).value = v; });
 CHECKS.forEach(k => { const v = localStorage.getItem(P + k); if (v !== null) $(k).checked = v === "1"; });
+
+const syncAll = () => { $("maxTests").disabled = $("allTests").checked; };
+$("allTests").onchange = syncAll;
+syncAll();
 
 const show = s => $("status").textContent = (s.running ? "⏺ " : "") + s.msg;
 
@@ -29,7 +33,7 @@ $("start").onclick = async () => {
     testSel: $("testSel").value.trim(),
     openSteps: $("openSteps").value,
     startIdx: Math.max(1, +$("startIdx").value),
-    maxTests: +$("maxTests").value,
+    maxTests: $("allTests").checked ? 0 : +$("maxTests").value,   // 0 = all
     quality: 90
   }}));
 };

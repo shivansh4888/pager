@@ -17,9 +17,9 @@
   <input id="sel" type="text" value="text:Next">
 
   <label>Sections <small>one per line, in order (empty = no sections)</small></label>
-  <textarea id="sections">contains:VARC||contains:Verbal
-contains:DILR||contains:LRDI||contains:Logical
-contains:QA||contains:Quant</textarea>
+  <textarea id="sections">text:VARC
+text:DILR
+text:QA</textarea>
 
   <label>Capture mode</label>
   <select id="mode">
@@ -30,7 +30,7 @@ contains:QA||contains:Quant</textarea>
 
   <div class="row">
     <div><label>Delay (ms)</label><input id="delay" type="number" value="1500"></div>
-    <div><label>Max pages/section</label><input id="max" type="number" value="3"></div>
+    <div><label>Max pages/section</label><input id="max" type="number" value="40"></div>
   </div>
 
   <label>File name <small>{n} = test no., {title}</small></label>
@@ -53,9 +53,10 @@ contains:QA||contains:Quant</textarea>
 text:Solutions
 waitfor:text:Next</textarea>
 
+    <label class="cb"><input id="allTests" type="checkbox" checked> All tests on the list</label>
     <div class="row">
       <div><label>Start at test #</label><input id="startIdx" type="number" value="1"></div>
-      <div><label>Max tests</label><input id="maxTests" type="number" value="1"></div>
+      <div><label>Max tests <small>0 = all</small></label><input id="maxTests" type="number" value="0"></div>
     </div>
   </fieldset>
 
