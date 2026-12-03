@@ -41,6 +41,26 @@ const clickCode = sel => `${FIND}
   return true;
 })();`;
 
+// Section tabs: click candidate #idx with a full mouse/pointer event sequence.
+// Returns a short description of what was clicked, or false if there is no such candidate.
+const sectionClickCode = (sel, idx) => `${FIND}
+(() => {
+  const el = __psFind(${JSON.stringify(sel)})[${idx}];
+  if (!el) return false;
+  if (el.removeAttribute) el.removeAttribute('target');
+  el.scrollIntoView({ block: 'center' });
+  const r = el.getBoundingClientRect();
+  const o = { bubbles: true, cancelable: true, view: window, button: 0,
+              clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+  for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+    const E = t.startsWith('pointer') && window.PointerEvent ? PointerEvent : MouseEvent;
+    el.dispatchEvent(new E(t, o));
+  }
+  el.click();
+  const cl = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).join('.') : '';
+  return '<' + el.tagName.toLowerCase() + cl + '> "' + (el.innerText || el.value || '').trim().slice(0, 40) + '"';
+})();`;
+
 const pickCode = (sel, idx) => `${FIND}
 (() => {
   const els = __psFind(${JSON.stringify(sel)});
@@ -202,6 +222,44 @@ async function dismissAny(tabId, strict, esc = false) {
   return n;
 }
 
+// ---------- section switching ----------
+// Visible text of the page (all frames), digits removed so timers/counters don't count as a change.
+async function pageSig(tabId) {
+  let s = "";
+  for (const f of await frameIds(tabId, true))
+    s += (await execIn(tabId, f, `document.body ? document.body.innerText : ""`)) || "";
+  return s.replace(/\d+/g, "");
+}
+
+// Clicks a section tab and checks that the page content actually changed.
+// If the first matching element doesn't switch the section, tries the next one.
+// tryAll = false for the first section (it is usually already open, so "no change" is fine).
+async function openSection(tabId, sec, opts, tryAll) {
+  const sel = sec.replace(/^\?/, "").trim();
+  const before = await pageSig(tabId);
+  let what = null;
+  const t0 = Date.now();
+  do {
+    for (const a of alts(sel)) {
+      for (const f of await frameIds(tabId, true)) {
+        for (let k = 0; k < (tryAll ? 8 : 1) && !stopFlag; k++) {
+          const r = await execIn(tabId, f, sectionClickCode(a, k));
+          if (!r) break;
+          what = r;
+          log("section", a, "frame", f, "candidate", k, "->", r);
+          await sleep(opts.delay);
+          await waitForLoad(tabId);
+          if ((await pageSig(tabId)) !== before) return { found: true, changed: true, what };
+        }
+        if (what && !tryAll) return { found: true, changed: false, what };
+      }
+    }
+    if (what) return { found: true, changed: false, what };
+    await sleep(500);
+  } while (Date.now() - t0 < 10000 && !stopFlag);
+  return { found: false };
+}
+
 async function waitForLoad(tabId, timeout = 30000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeout) {
@@ -290,13 +348,22 @@ async function captureTest(tabId, opts, name) {
   const pages = [];
   const parts = [];
   const secs = (opts.sections || "").split("\n").map(s => s.trim()).filter(Boolean);
+  const list = secs.length ? secs : [null];
 
-  for (const sec of (secs.length ? secs : [null])) {
+  for (let si = 0; si < list.length; si++) {
+    const sec = list[si];
     if (stopFlag) break;
     const label = sec ? alts(sec.replace(/^\?/, ""))[0].replace(/^(text|contains):/, "") : "";
     if (sec) {
       state.msg = `${name}: opening section ${label}…`;
-      if (!(await runStep(tabId, sec, opts))) { parts.push(`${label}: tab not found`); continue; }
+      const r = await openSection(tabId, sec, opts, si > 0);
+      if (!r.found) { parts.push(`${label}: tab not found`); continue; }
+      if (!r.changed && si > 0) {
+        parts.push(`${label}: clicked ${r.what} but page didn't change`);
+        log(name, label, "section did not switch");
+        continue;
+      }
+      log(name, label, "opened via", r.what);
     }
 
     let prev = null, count = 0, reason = "max pages reached";
